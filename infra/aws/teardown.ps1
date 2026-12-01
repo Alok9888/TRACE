@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Region = "ap-southeast-2",
+  [string]$Region = "ap-southeast-1",
   [string]$AppName = "trace-backend",
   [string]$SsmPrefix = "/trace/prod",
   [string]$LogGroupName = "/trace/backend-go"

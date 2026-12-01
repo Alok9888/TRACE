@@ -1,0 +1,83 @@
+name: Deploy Go Backend to Oracle Cloud (OCI)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend-go/**"
+      - "infra/oci/deploy-trace.sh"
+      - ".github/workflows/deploy-oci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy-oci-prod
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ghcr.io/alok9888/trace-backend
+
+jobs:
+  test-build-deploy:
+    name: Test, Push Multi-Arch Image to GHCR, and Blue/Green Deploy to OCI
+    if: ${{ vars.OCI_HOST != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend-go/go.mod
+          cache: true
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Run go vet and unit tests
+        working-directory: backend-go
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Set up QEMU (for ARM64 Ampere A1 builds)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push immutable multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend-go
+          file: ./backend-go/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trigger zero-downtime blue/green deploy on OCI VM
+        env:
+          OCI_HOST: ${{ vars.OCI_HOST }}
+          OCI_USER: ${{ vars.OCI_USER || 'ubuntu' }}
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+          IMAGE_URI: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$OCI_SSH_KEY" > ~/.ssh/oci_key
+          chmod 600 ~/.ssh/oci_key
+          ssh -i ~/.ssh/oci_key -o StrictHostKeyChecking=accept-new "${OCI_USER}@${OCI_HOST}" \
+            "echo '${{ secrets.GITHUB_TOKEN }}' | sudo docker login ghcr.io -u '${{ github.actor }}' --password-stdin && sudo /usr/local/bin/deploy-trace.sh '${IMAGE_URI}'"

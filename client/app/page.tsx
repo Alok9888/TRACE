@@ -253,20 +253,15 @@ export default function HomePage() {
 
   const [activeChapter, setActiveChapter] = useState(0);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
-  const [revealed, setRevealed] = useState<boolean[]>([true, false, false, false, false]);
+  const [revealedSlides, setRevealedSlides] = useState<Record<string, boolean>>({
+    hero: true,
+  });
 
   const hasClickedRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollRootRef = useRef<HTMLDivElement>(null);
   const heroStageRef = useRef<HTMLElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
-  const heroBgRef = useRef<HTMLImageElement>(null);
-  const orbitalBgRef = useRef<HTMLImageElement>(null);
-  const ascentBgRef = useRef<HTMLImageElement>(null);
-  const edgeBgRef = useRef<HTMLImageElement>(null);
-  const earthBgRef = useRef<HTMLImageElement>(null);
-
-  const chapterStopsRef = useRef<(HTMLElement | null)[]>([null, null, null, null, null]);
 
   const reducedMotion = usePrefersReducedMotion();
   const router = useRouter();
@@ -277,12 +272,43 @@ export default function HomePage() {
     warmUpStreamOrigin();
   }, []);
 
-  // Continuous 60fps scroll-driven telemetry: progress rail, parallax depth, and 5 discrete 100dvh chapters
+  // Continuous 60fps scroll-driven telemetry across all active 100dvh snap slides (desktop & mobile)
   useEffect(() => {
     const root = scrollRootRef.current;
     if (!root) return;
 
+    type CachedSlide = {
+      el: HTMLElement;
+      id: string;
+      chapterIndex: number;
+      bg: HTMLElement | null;
+      isHero: boolean;
+      shift: number;
+      baseScale: number;
+      scaleFactor: number;
+    };
+
     let rafId = 0;
+    let cachedSlides: CachedSlide[] = [];
+
+    const collectSlides = () => {
+      cachedSlides = Array.from(root.querySelectorAll<HTMLElement>("[data-snap-slide]"))
+        .filter((el) => el.offsetHeight > 0)
+        .map((el) => {
+          const id = el.dataset.snapSlide ?? "";
+          const bg = el.querySelector<HTMLElement>("[data-parallax-bg]");
+          return {
+            el,
+            id,
+            chapterIndex: Number(el.dataset.chapterIndex ?? 0),
+            bg,
+            isHero: id === "hero",
+            shift: Number(bg?.dataset.parallaxShift ?? -38),
+            baseScale: Number(bg?.dataset.parallaxBaseScale ?? 1.05),
+            scaleFactor: Number(bg?.dataset.parallaxScaleFactor ?? 0.05),
+          };
+        });
+    };
 
     const syncScroll = () => {
       rafId = 0;
@@ -295,53 +321,49 @@ export default function HomePage() {
         progressBarRef.current.style.transform = `scaleX(${globalProgress})`;
       }
 
-      const stops = chapterStopsRef.current;
+      if (cachedSlides.length === 0) {
+        collectSlides();
+      }
+
       const midpoint = scrollTop + vh * 0.45;
       const revealLine = scrollTop + vh * 0.88;
 
-      let nextChapter = 0;
-      for (let i = 0; i < stops.length; i++) {
-        const el = stops[i];
-        if (el && el.offsetTop <= midpoint) {
-          nextChapter = i;
+      let activeSlide: CachedSlide | null = cachedSlides[0] ?? null;
+      for (let i = 0; i < cachedSlides.length; i++) {
+        const slide = cachedSlides[i];
+        if (slide.el.offsetTop <= midpoint) {
+          activeSlide = slide;
         }
       }
 
+      const nextChapter = activeSlide ? activeSlide.chapterIndex : 0;
       setActiveChapter((prev) => (prev === nextChapter ? prev : nextChapter));
-      setRevealed((prev) => {
-        let changed = false;
-        const copy = [...prev];
-        for (let i = 0; i < stops.length; i++) {
-          const el = stops[i];
-          if (!copy[i] && (i === nextChapter || (el && el.offsetTop <= revealLine))) {
-            copy[i] = true;
-            changed = true;
+
+      setRevealedSlides((prev) => {
+        let next: Record<string, boolean> | null = null;
+        for (let i = 0; i < cachedSlides.length; i++) {
+          const slide = cachedSlides[i];
+          if (!slide.id || prev[slide.id]) continue;
+          if (slide === activeSlide || slide.el.offsetTop <= revealLine) {
+            if (!next) next = { ...prev };
+            next[slide.id] = true;
           }
         }
-        return changed ? copy : prev;
+        return next ?? prev;
       });
 
       if (!reducedMotion) {
-        const stopTop = (index: number) => stops[index]?.offsetTop ?? vh * index;
-        if (heroBgRef.current) {
-          const heroDelta = Math.min(1.2, Math.max(-0.5, (scrollTop - stopTop(0)) / vh));
-          heroBgRef.current.style.transform = `translate3d(0, ${heroDelta * -46}px, 0) scale(${1.03 + heroDelta * 0.05})`;
-        }
-        if (orbitalBgRef.current) {
-          const capOffset = Math.min(1.2, Math.max(-1.2, (scrollTop - stopTop(1)) / vh));
-          orbitalBgRef.current.style.transform = `translate3d(0, ${capOffset * -36}px, 0) scale(${1.05 + Math.abs(capOffset) * 0.05})`;
-        }
-        if (ascentBgRef.current) {
-          const benchOffset = Math.min(1.2, Math.max(-1.2, (scrollTop - stopTop(2)) / vh));
-          ascentBgRef.current.style.transform = `translate3d(0, ${benchOffset * -42}px, 0) scale(${1.05 + Math.abs(benchOffset) * 0.05})`;
-        }
-        if (edgeBgRef.current) {
-          const edgeOffset = Math.min(1.2, Math.max(-1.2, (scrollTop - stopTop(3)) / vh));
-          edgeBgRef.current.style.transform = `translate3d(0, ${edgeOffset * -38}px, 0) scale(${1.05 + Math.abs(edgeOffset) * 0.05})`;
-        }
-        if (earthBgRef.current) {
-          const sigOffset = Math.min(1.2, Math.max(-1.2, (scrollTop - stopTop(4)) / vh));
-          earthBgRef.current.style.transform = `translate3d(0, ${sigOffset * -32}px, 0) scale(${1.04 + Math.abs(sigOffset) * 0.04})`;
+        for (let i = 0; i < cachedSlides.length; i++) {
+          const slide = cachedSlides[i];
+          if (!slide.bg) continue;
+          const rawDelta = (scrollTop - slide.el.offsetTop) / vh;
+          const delta = slide.isHero
+            ? Math.min(1.2, Math.max(-0.5, rawDelta))
+            : Math.min(1.2, Math.max(-1.2, rawDelta));
+          const scale = slide.isHero
+            ? slide.baseScale + delta * slide.scaleFactor
+            : slide.baseScale + Math.abs(delta) * slide.scaleFactor;
+          slide.bg.style.transform = `translate3d(0, ${delta * slide.shift}px, 0) scale(${scale})`;
         }
       }
     };
@@ -352,23 +374,52 @@ export default function HomePage() {
       }
     };
 
+    const onResize = () => {
+      collectSlides();
+      onScroll();
+    };
+
+    collectSlides();
     syncScroll();
     root.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
     return () => {
       root.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onResize);
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [reducedMotion]);
 
+  const scrollToSlide = useCallback(
+    (slideId: string, focusInput = false) => {
+      const root = scrollRootRef.current;
+      if (!root) return;
+      const target = root.querySelector<HTMLElement>(`[data-snap-slide="${slideId}"]`);
+      if (!target || target.offsetHeight === 0) return;
+      root.scrollTo({
+        top: target.offsetTop,
+        behavior: reducedMotion ? "auto" : "smooth",
+      });
+      if (focusInput) {
+        window.setTimeout(() => inputRef.current?.focus(), reducedMotion ? 50 : 480);
+      }
+    },
+    [reducedMotion]
+  );
+
   const scrollToChapter = useCallback(
     (chapterIndex: number, focusInput = false) => {
-      const target = chapterStopsRef.current[chapterIndex];
+      const root = scrollRootRef.current;
+      if (!root) return;
+      const target = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          `[data-snap-slide][data-chapter-index="${chapterIndex}"]`
+        )
+      ).find((el) => el.offsetHeight > 0);
       if (!target) return;
-      target.scrollIntoView({
+      root.scrollTo({
+        top: target.offsetTop,
         behavior: reducedMotion ? "auto" : "smooth",
-        block: "start",
       });
       if (focusInput) {
         window.setTimeout(() => inputRef.current?.focus(), reducedMotion ? 50 : 480);
@@ -378,7 +429,7 @@ export default function HomePage() {
   );
 
   function handleHeroPointerMove(e: ReactPointerEvent<HTMLElement>) {
-    if (reducedMotion || !heroStageRef.current) return;
+    if (reducedMotion || e.pointerType === "touch" || !heroStageRef.current) return;
     const rect = heroStageRef.current.getBoundingClientRect();
     heroStageRef.current.style.setProperty("--hero-mx", `${e.clientX - rect.left}px`);
     heroStageRef.current.style.setProperty("--hero-my", `${e.clientY - rect.top}px`);
@@ -496,26 +547,30 @@ export default function HomePage() {
         })}
       </nav>
 
-      {/* Strict 100dvh snap on desktop, adaptive proximity flow on mobile so zero content clips */}
+      {/* Strict 100dvh mandatory snap-scroll viewport root on mobile & desktop */}
       <div
         ref={scrollRootRef}
-        className="h-[100dvh] w-full snap-y snap-proximity overflow-x-hidden overflow-y-auto scroll-smooth md:snap-mandatory"
+        className="relative h-[100dvh] w-full snap-y snap-mandatory overflow-x-hidden overflow-y-auto overscroll-y-contain touch-pan-y md:scroll-smooth"
       >
         {/* =====================================================================
-            SECTION 01 — HERO (100dvh on desktop, adaptive min-h on mobile)
+            SECTION 01 — HERO (Strict 100dvh on mobile & desktop)
            ===================================================================== */}
         <section
           id="hero"
+          data-snap-slide="hero"
+          data-chapter-index="0"
           ref={(el) => {
             heroStageRef.current = el;
-            chapterStopsRef.current[0] = el;
           }}
           onPointerMove={handleHeroPointerMove}
-          className="relative flex min-h-[100dvh] w-full snap-start flex-col overflow-x-clip pt-14 md:h-[100dvh] md:snap-always md:overflow-hidden"
+          className="relative flex h-[100dvh] w-full shrink-0 snap-start snap-always flex-col overflow-hidden pt-14"
         >
           <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
             <img
-              ref={heroBgRef}
+              data-parallax-bg
+              data-parallax-shift="-46"
+              data-parallax-base-scale="1.03"
+              data-parallax-scale-factor="0.05"
               src="/images/spacex-launch-arc.jpg"
               alt=""
               aria-hidden="true"
@@ -525,11 +580,11 @@ export default function HomePage() {
             <div className="hero-spotlight absolute inset-0 transition-opacity duration-500" />
           </div>
 
-          <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-4 py-6 sm:px-6 sm:py-10">
+          <main className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-10">
             <div />
 
             {/* Clean centered/editorial focal stack */}
-            <div className="max-w-2xl space-y-5 sm:space-y-7">
+            <div className="max-w-2xl space-y-4 sm:space-y-7">
               {/* 3-segment source mode switcher + quiet MCP access trigger */}
               <div className="hero-fade-reveal relative z-30 flex flex-wrap items-center gap-2 sm:gap-2.5" style={{ animationDelay: "20ms" }}>
                 <div
@@ -685,9 +740,9 @@ export default function HomePage() {
                 </button>
               </div>
 
-              <div className="space-y-3 sm:space-y-4">
+              <div className="space-y-2.5 sm:space-y-4">
                 <h1
-                  className="hero-mask-reveal font-heading text-[2.1rem] leading-[1.02] font-semibold tracking-[0.04em] uppercase sm:text-6xl sm:leading-[0.98] lg:text-[4.5rem]"
+                  className="hero-mask-reveal font-heading text-[2rem] leading-[1.02] font-semibold tracking-[0.04em] uppercase sm:text-6xl sm:leading-[0.98] lg:text-[4.5rem]"
                   style={{ animationDelay: "60ms" }}
                 >
                   Interrogate Any{" "}
@@ -698,7 +753,7 @@ export default function HomePage() {
                   />
                 </h1>
                 <p
-                  className="hero-mask-reveal max-w-lg text-sm leading-relaxed text-muted-foreground sm:text-lg"
+                  className="hero-mask-reveal max-w-lg text-sm leading-snug text-muted-foreground sm:text-lg sm:leading-relaxed"
                   style={{ animationDelay: "150ms" }}
                 >
                   {heroTagline}
@@ -706,7 +761,7 @@ export default function HomePage() {
               </div>
 
               <div
-                className="hero-mask-reveal min-h-[108px] space-y-3 sm:min-h-[96px]"
+                className="hero-mask-reveal min-h-[96px] space-y-2.5 sm:space-y-3"
                 style={{ animationDelay: "230ms" }}
               >
                 {heroSegment === "repo" ? (
@@ -733,7 +788,7 @@ export default function HomePage() {
                           }}
                           placeholder="https://github.com/owner/repository"
                           aria-label="GitHub repository URL"
-                          className="h-12 min-w-0 flex-1 bg-transparent px-3 font-mono text-base tracking-wide text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground/60 sm:px-4 sm:text-sm sm:placeholder:text-sm"
+                          className="h-11 min-w-0 flex-1 bg-transparent px-3 font-mono text-base tracking-wide text-foreground outline-none placeholder:text-xs placeholder:text-muted-foreground/60 sm:h-12 sm:px-4 sm:text-sm sm:placeholder:text-sm"
                         />
                       </div>
                       <Button
@@ -741,7 +796,7 @@ export default function HomePage() {
                         size="lg"
                         onClick={() => launchUrl(repoUrl)}
                         disabled={isClicked}
-                        className={`h-11 rounded-none border-0 border-t border-input bg-transparent px-7 text-foreground transition-all duration-200 hover:bg-foreground hover:text-background sm:h-12 sm:border-t-0 sm:border-l ${
+                        className={`h-10 rounded-none border-0 border-t border-input bg-transparent px-7 text-foreground transition-all duration-200 hover:bg-foreground hover:text-background sm:h-12 sm:border-t-0 sm:border-l ${
                           isClicked ? "pointer-events-none opacity-60" : ""
                         }`}
                       >
@@ -760,7 +815,7 @@ export default function HomePage() {
                       </p>
                     ) : (
                       /* 1-tap sample repos — huge UX win on mobile where typing URLs is slow */
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 sm:gap-2">
                         <span className="font-mono text-[10px] tracking-[0.14em] text-muted-foreground/75 uppercase">
                           Try:
                         </span>
@@ -773,7 +828,7 @@ export default function HomePage() {
                               setError("");
                               inputRef.current?.focus();
                             }}
-                            className="rounded-[2px] border border-border/80 bg-background/60 px-2.5 py-1 font-mono text-[10px] tracking-[0.04em] text-muted-foreground transition-colors hover:border-foreground hover:text-foreground"
+                            className="rounded-[2px] border border-border/80 bg-background/60 px-2 py-0.5 font-mono text-[10px] tracking-[0.04em] text-muted-foreground transition-colors hover:border-foreground hover:text-foreground sm:px-2.5 sm:py-1"
                           >
                             {sample.label}
                           </button>
@@ -794,11 +849,11 @@ export default function HomePage() {
             </div>
 
             {/* Eager, attention-grabbing scroll-down indicator */}
-            <div className="flex justify-center pt-4">
+            <div className="flex justify-center pt-2 sm:pt-4">
               <button
                 type="button"
                 onClick={() => scrollToChapter(1)}
-                className="group inline-flex items-center gap-3.5 rounded-[2px] border border-foreground/35 bg-background/80 px-5 py-2.5 font-mono text-[10px] font-medium tracking-[0.2em] text-foreground uppercase backdrop-blur-md transition-all duration-200 hover:border-foreground hover:bg-foreground hover:text-background"
+                className="group inline-flex items-center gap-3 rounded-[2px] border border-foreground/35 bg-background/80 px-4 py-2 font-mono text-[10px] font-medium tracking-[0.18em] text-foreground uppercase backdrop-blur-md transition-all duration-200 hover:border-foreground hover:bg-foreground hover:text-background sm:gap-3.5 sm:px-5 sm:py-2.5 sm:tracking-[0.2em]"
               >
                 <span className="relative h-4 w-px overflow-hidden bg-border group-hover:bg-background/30">
                   <span className="scroll-drop-beam absolute inset-x-0 top-0 h-2 bg-foreground group-hover:bg-background" />
@@ -817,31 +872,32 @@ export default function HomePage() {
         </section>
 
         {/* =====================================================================
-            SECTION 02 — CAPABILITIES & MCP SHOWCASE (100dvh, zero bleed)
+            SECTION 02 — CAPABILITIES & MCP SHOWCASE (2 slides on mobile, 1 on desktop)
            ===================================================================== */}
         <CapabilitiesSection
-          visible={revealed[1]}
-          sectionRef={(el) => {
-            chapterStopsRef.current[1] = el;
-          }}
-          bgRef={orbitalBgRef}
+          visibleDesktop={Boolean(revealedSlides["capabilities"])}
+          visibleMobilePart1={Boolean(revealedSlides["capabilities-m1"])}
+          visibleMobilePart2={Boolean(revealedSlides["capabilities-m2"])}
           onOpenMcpModal={() => setMcpDialogOpen(true)}
+          onNextMobilePart={() => scrollToSlide("capabilities-m2")}
           onNextSection={() => scrollToChapter(2)}
         />
 
         {/* =====================================================================
-            SECTION 03 — BENCHMARKS (100dvh on desktop, adaptive on mobile)
+            SECTION 03 — BENCHMARKS (Strict 100dvh on mobile & desktop)
            ===================================================================== */}
         <section
           id="latency"
-          ref={(el) => {
-            chapterStopsRef.current[2] = el;
-          }}
-          className="relative flex min-h-[100dvh] w-full snap-start flex-col overflow-x-clip border-t border-border/60 pt-14 md:h-[100dvh] md:snap-always md:overflow-hidden"
+          data-snap-slide="latency"
+          data-chapter-index="2"
+          className="relative flex h-[100dvh] w-full shrink-0 snap-start snap-always flex-col overflow-hidden border-t border-border/60 pt-14"
         >
           <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
             <img
-              ref={ascentBgRef}
+              data-parallax-bg
+              data-parallax-shift="-42"
+              data-parallax-base-scale="1.05"
+              data-parallax-scale-factor="0.05"
               src="/images/falcon-ascent.jpg"
               alt=""
               aria-hidden="true"
@@ -850,8 +906,8 @@ export default function HomePage() {
             <div className="mission-grid absolute inset-0 opacity-40" />
           </div>
 
-          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between gap-5 px-4 py-5 sm:gap-7 sm:px-6 sm:py-7 md:py-9">
-            <Reveal visible={revealed[2]} className="space-y-1.5">
+          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between gap-3 px-4 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:gap-7 sm:px-6 sm:py-7 md:py-9">
+            <Reveal visible={Boolean(revealedSlides["latency"])} className="space-y-1 sm:space-y-1.5">
               <p className="font-mono text-[10px] tracking-[0.22em] text-muted-foreground uppercase">
                 02 // BENCHMARKS
               </p>
@@ -861,35 +917,35 @@ export default function HomePage() {
             </Reveal>
 
             {/* Spacious 2x2 high-contrast telemetry grid — effortless to scan on mobile & desktop */}
-            <div className="grid grid-cols-1 gap-2.5 min-[380px]:grid-cols-2 sm:gap-5">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
               {BENCHMARK_CARDS.map((card, idx) => (
-                <Reveal key={card.code} visible={revealed[2]} delay={70 + idx * 75}>
-                  <SpotlightCard className="group flex h-full flex-col justify-between border border-border/80 bg-card/70 p-3.5 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10px] tracking-[0.12em] text-muted-foreground uppercase sm:tracking-[0.14em]">
+                <Reveal key={card.code} visible={Boolean(revealedSlides["latency"])} delay={70 + idx * 75}>
+                  <SpotlightCard className="group flex h-full flex-col justify-between border border-border/80 bg-card/70 p-3 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 font-mono text-[9px] tracking-[0.08em] text-muted-foreground uppercase sm:text-[10px] sm:tracking-[0.14em]">
                       <span>{card.label}</span>
                       <span className="tabular-telemetry line-through opacity-55">
                         {card.before}
                       </span>
                     </div>
 
-                    <div className="my-2.5 sm:my-4">
-                      <p className="font-heading text-2xl leading-none font-semibold tracking-[0.02em] text-foreground min-[380px]:text-3xl sm:text-5xl lg:text-[3.25rem]">
+                    <div className="my-2 sm:my-4">
+                      <p className="font-heading text-[1.7rem] leading-none font-semibold tracking-[0.02em] text-foreground min-[390px]:text-3xl sm:text-5xl lg:text-[3.25rem]">
                         <AnimatedNumber
                           from={card.from}
                           to={card.to}
                           suffix={card.suffix}
-                          active={revealed[2]}
+                          active={Boolean(revealedSlides["latency"])}
                           reducedMotion={reducedMotion}
                         />
                       </p>
-                      <p className="mt-2 font-mono text-[10px] tracking-[0.08em] text-muted-foreground uppercase sm:text-[11px] sm:tracking-[0.1em]">
+                      <p className="mt-1.5 font-mono text-[10px] leading-snug tracking-[0.06em] text-muted-foreground uppercase sm:mt-2 sm:text-[11px] sm:tracking-[0.1em]">
                         {card.note}
                       </p>
                     </div>
 
                     <div className="h-[2px] w-full bg-border/50">
                       <div
-                        data-visible={revealed[2] ? "true" : "false"}
+                        data-visible={revealedSlides["latency"] ? "true" : "false"}
                         style={{
                           width: card.barPct,
                           transitionDelay: `${220 + idx * 80}ms`,
@@ -903,15 +959,15 @@ export default function HomePage() {
             </div>
 
             <Reveal
-              visible={revealed[2]}
+              visible={Boolean(revealedSlides["latency"])}
               delay={320}
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 font-mono text-[10px] tracking-[0.14em] text-muted-foreground uppercase sm:tracking-[0.16em]"
+              className="flex items-center justify-between gap-2 border-t border-border/70 pt-2.5 font-mono text-[10px] tracking-[0.12em] text-muted-foreground uppercase sm:pt-3 sm:tracking-[0.16em]"
             >
-              <span>4-TIER ROUTING · 5-MODEL FAILOVER</span>
+              <span className="truncate">4-TIER ROUTING · 5-MODEL FAILOVER</span>
               <button
                 type="button"
                 onClick={() => scrollToChapter(3)}
-                className="group inline-flex items-center gap-1.5 text-foreground/85 transition-colors hover:text-foreground"
+                className="group inline-flex shrink-0 items-center gap-1.5 text-foreground/85 transition-colors hover:text-foreground"
               >
                 <span>The Edge</span>
                 <ArrowDown className="size-3 transition-transform duration-200 group-hover:translate-y-0.5" />
@@ -921,18 +977,20 @@ export default function HomePage() {
         </section>
 
         {/* =====================================================================
-            SECTION 04 — THE EDGE (100dvh on desktop, adaptive on mobile)
+            SECTION 04 — THE EDGE (Strict 100dvh on mobile & desktop)
            ===================================================================== */}
         <section
           id="edge"
-          ref={(el) => {
-            chapterStopsRef.current[3] = el;
-          }}
-          className="relative flex min-h-[100dvh] w-full snap-start flex-col overflow-x-clip border-t border-border/60 pt-14 md:h-[100dvh] md:snap-always md:overflow-hidden"
+          data-snap-slide="edge"
+          data-chapter-index="3"
+          className="relative flex h-[100dvh] w-full shrink-0 snap-start snap-always flex-col overflow-hidden border-t border-border/60 pt-14"
         >
           <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
             <img
-              ref={edgeBgRef}
+              data-parallax-bg
+              data-parallax-shift="-38"
+              data-parallax-base-scale="1.05"
+              data-parallax-scale-factor="0.05"
               src="/images/orbital-instrument.jpg"
               alt=""
               aria-hidden="true"
@@ -941,8 +999,8 @@ export default function HomePage() {
             <div className="mission-grid absolute inset-0 opacity-35" />
           </div>
 
-          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between gap-5 px-4 py-5 sm:gap-7 sm:px-6 sm:py-7 md:py-9">
-            <Reveal visible={revealed[3]} className="space-y-1.5">
+          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between gap-3 px-4 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:gap-7 sm:px-6 sm:py-7 md:py-9">
+            <Reveal visible={Boolean(revealedSlides["edge"])} className="space-y-1 sm:space-y-1.5">
               <p className="font-mono text-[10px] tracking-[0.22em] text-muted-foreground uppercase">
                 03 // WHY TRACE
               </p>
@@ -951,26 +1009,31 @@ export default function HomePage() {
               </h2>
             </Reveal>
 
-            {/* 4 crisp horizontal tactile rows — scans in 2 seconds, generous mobile breathing room */}
+            {/* 4 crisp horizontal tactile rows — inline badges on mobile so all 4 fit cleanly in 100dvh */}
             <div className="divide-y divide-border/70 border-y border-border/80">
               {EDGE_ROWS.map((row, idx) => (
-                <Reveal key={row.num} visible={revealed[3]} delay={70 + idx * 65}>
-                  <SpotlightCard className="group flex flex-col gap-2 px-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-5 sm:py-5">
-                    <div className="flex items-baseline gap-3 sm:gap-5">
-                      <span className="font-mono text-[10px] tracking-[0.18em] text-muted-foreground transition-colors group-hover:text-foreground">
+                <Reveal key={row.num} visible={Boolean(revealedSlides["edge"])} delay={70 + idx * 65}>
+                  <SpotlightCard className="group flex flex-col gap-1 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-5 sm:py-5">
+                    <div className="flex min-w-0 flex-1 items-baseline gap-3 sm:gap-5">
+                      <span className="shrink-0 font-mono text-[10px] tracking-[0.18em] text-muted-foreground transition-colors group-hover:text-foreground">
                         {row.num}
                       </span>
-                      <div>
-                        <h3 className="font-heading text-base font-semibold tracking-[0.06em] text-foreground uppercase sm:text-xl">
-                          {row.title}
-                        </h3>
-                        <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-heading text-[15px] font-semibold tracking-[0.06em] text-foreground uppercase sm:text-xl">
+                            {row.title}
+                          </h3>
+                          <span className="shrink-0 border border-border/80 px-2 py-0.5 font-mono text-[9px] tracking-[0.12em] text-foreground/80 uppercase sm:hidden">
+                            {row.tag}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs leading-snug text-muted-foreground sm:text-sm sm:leading-normal">
                           {row.summary}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 pl-7 sm:justify-end sm:pl-0">
+                    <div className="hidden items-center justify-end gap-4 sm:flex">
                       {"showKnobPreview" in row && row.showKnobPreview && (
                         <div className="hidden w-28 items-center gap-2 font-mono text-[9px] text-muted-foreground md:flex">
                           <div className="relative h-px flex-1 bg-border">
@@ -988,11 +1051,11 @@ export default function HomePage() {
             </div>
 
             <Reveal
-              visible={revealed[3]}
+              visible={Boolean(revealedSlides["edge"])}
               delay={320}
-              className="flex flex-wrap items-center justify-between gap-3 pt-2"
+              className="flex flex-wrap items-center justify-between gap-3 pt-1 sm:pt-2"
             >
-              <div className="flex items-center gap-5">
+              <div className="flex items-center gap-4 sm:gap-5">
                 <button
                   type="button"
                   onClick={() => scrollToChapter(0, true)}
@@ -1024,18 +1087,20 @@ export default function HomePage() {
         </section>
 
         {/* =====================================================================
-            SECTION 05 — CLOSING / SIGNATURE (100dvh on desktop, adaptive on mobile)
+            SECTION 05 — CLOSING / SIGNATURE (Strict 100dvh on mobile & desktop)
            ===================================================================== */}
         <section
           id="signature"
-          ref={(el) => {
-            chapterStopsRef.current[4] = el;
-          }}
-          className="relative flex min-h-[100dvh] w-full snap-start flex-col overflow-x-clip border-t border-border/60 pt-14 md:h-[100dvh] md:snap-always md:overflow-hidden"
+          data-snap-slide="signature"
+          data-chapter-index="4"
+          className="relative flex h-[100dvh] w-full shrink-0 snap-start snap-always flex-col overflow-hidden border-t border-border/60 pt-14"
         >
           <div className="pointer-events-none absolute inset-0 overflow-hidden select-none">
             <img
-              ref={earthBgRef}
+              data-parallax-bg
+              data-parallax-shift="-32"
+              data-parallax-base-scale="1.04"
+              data-parallax-scale-factor="0.04"
               src="/images/earth-dark.jpg"
               alt=""
               aria-hidden="true"
@@ -1067,11 +1132,11 @@ export default function HomePage() {
             </svg>
           </div>
 
-          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-4 py-8 sm:px-6 sm:py-12">
+          <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-4 pt-6 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-12">
             <div />
 
             <div className="mx-auto flex max-w-xl flex-col items-center space-y-6 text-center">
-              <Reveal visible={revealed[4]} className="space-y-2.5">
+              <Reveal visible={Boolean(revealedSlides["signature"])} className="space-y-2.5">
                 <p className="font-mono text-[10px] tracking-[0.24em] text-muted-foreground uppercase">
                   04 // TRACE
                 </p>
@@ -1081,13 +1146,13 @@ export default function HomePage() {
               <div className="font-mono text-sm tracking-[0.08em] text-foreground sm:text-base">
                 <SignatureTypewriter
                   text="Created by Aalok Shrivastav"
-                  active={revealed[4]}
+                  active={Boolean(revealedSlides["signature"])}
                   reducedMotion={reducedMotion}
                 />
               </div>
 
               <Reveal
-                visible={revealed[4]}
+                visible={Boolean(revealedSlides["signature"])}
                 delay={360}
                 className="flex flex-wrap items-center justify-center gap-6 pt-1 font-mono text-[11px] tracking-[0.14em] text-muted-foreground uppercase"
               >
@@ -1113,7 +1178,7 @@ export default function HomePage() {
               </Reveal>
             </div>
 
-            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-4 pb-[env(safe-area-inset-bottom)] font-mono text-[10px] tracking-[0.16em] text-muted-foreground/75 uppercase">
+            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-4 font-mono text-[10px] tracking-[0.16em] text-muted-foreground/75 uppercase">
               <span>TRACE // CODEBASE MISSION CONTROL</span>
               <button
                 type="button"

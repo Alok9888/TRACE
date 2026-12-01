@@ -6,3 +6,4 @@ target/
 .vscode/
 *.log
 infra/aws/.aws-state.json
+infra/gcp/.gcp-state.json

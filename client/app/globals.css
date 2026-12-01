@@ -353,15 +353,17 @@
   opacity: 0.8;
   transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.spotlight-card:hover {
-  transform: translate3d(0, -2px, 0);
-  border-color: color-mix(in srgb, var(--foreground) 38%, transparent);
-}
-.spotlight-card:hover::before {
-  opacity: 1;
-}
-.spotlight-card:hover::after {
-  transform: scaleX(1);
+@media (hover: hover) and (pointer: fine) {
+  .spotlight-card:hover {
+    transform: translate3d(0, -2px, 0);
+    border-color: color-mix(in srgb, var(--foreground) 38%, transparent);
+  }
+  .spotlight-card:hover::before {
+    opacity: 1;
+  }
+  .spotlight-card:hover::after {
+    transform: scaleX(1);
+  }
 }
 
 /* Ambient subtle hero cursor sheen */

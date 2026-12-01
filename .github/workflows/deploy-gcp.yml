@@ -1,0 +1,88 @@
+name: Deploy Go Backend to GCP Cloud Run
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend-go/**"
+      - ".github/workflows/deploy-gcp.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-gcp-prod
+  cancel-in-progress: false
+
+env:
+  GCP_REGION: asia-southeast1
+  SERVICE_NAME: trace-backend
+
+jobs:
+  test-build-deploy:
+    name: Test, Push to Artifact Registry, and Deploy Cloud Run
+    if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend-go/go.mod
+          cache: true
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Run go vet and unit tests
+        working-directory: backend-go
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Authenticate to GCP via Workload Identity Federation (keyless OIDC)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push immutable Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend-go
+          file: ./backend-go/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.SERVICE_NAME }}/server:${{ github.sha }}
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.SERVICE_NAME }}/server:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy new Cloud Run revision
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.SERVICE_NAME }}/server:${{ github.sha }}
+          flags: >-
+            --allow-unauthenticated
+            --port=8080
+            --cpu=1
+            --memory=512Mi
+            --min-instances=0
+            --max-instances=2
+            --no-cpu-throttling
+            --timeout=300
+            --concurrency=80
+            --execution-environment=gen2
+            --service-account=trace-backend-run@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com

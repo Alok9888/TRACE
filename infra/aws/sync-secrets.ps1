@@ -7,7 +7,7 @@
 [CmdletBinding()]
 param(
   [string]$EnvFile = "",
-  [string]$Region = "ap-southeast-2",
+  [string]$Region = "ap-southeast-1",
   [string]$SsmPrefix = "/trace/prod",
   [switch]$AllowLocalDb
 )

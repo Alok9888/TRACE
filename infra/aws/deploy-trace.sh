@@ -9,7 +9,7 @@ fi
 
 # Detect AWS region via IMDSv2 (fallback to ap-south-1)
 IMDS_TOKEN="$(curl -fsS -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" || true)"
-REGION="${AWS_REGION:-$(curl -fsS -H "X-aws-ec2-metadata-token: ${IMDS_TOKEN}" "http://169.254.169.254/latest/meta-data/placement/region" || echo "ap-southeast-2")}"
+REGION="${AWS_REGION:-$(curl -fsS -H "X-aws-ec2-metadata-token: ${IMDS_TOKEN}" "http://169.254.169.254/latest/meta-data/placement/region" || echo "ap-southeast-1")}"
 SSM_PREFIX="${SSM_PREFIX:-/trace/prod}"
 LOG_GROUP="${LOG_GROUP:-/trace/backend-go}"
 UPSTREAM_FILE="/etc/nginx/conf.d/00-trace-upstream.conf"
