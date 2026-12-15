@@ -21,6 +21,7 @@ type SessionRepoSummary struct {
 	TreeSHA            *string
 	IndexedAt          *time.Time
 	SourceType         model.SourceType
+	IndexedFilesJSON   *string
 }
 
 type PendingMessage struct {
@@ -99,12 +100,12 @@ func (s *ChatStore) FindSessionWithRepo(ctx context.Context, sessionID, userID u
 	var status, sourceType string
 	err := s.pool.QueryRow(ctx, `
 		SELECT s.id, r.id, r.full_name, r.index_status, r.tree_sha, r.indexed_at,
-		       COALESCE(r.source_type, 'GITHUB_REPO')
+		       COALESCE(r.source_type, 'GITHUB_REPO'), r.indexed_files_json
 		FROM chat_sessions s
 		JOIN repositories r ON r.id = s.repository_id
 		WHERE s.id = $1 AND s.user_id = $2 AND r.user_id = $2`,
 		sessionID, userID).
-		Scan(&out.SessionID, &out.RepositoryID, &out.RepositoryFullName, &status, &out.TreeSHA, &out.IndexedAt, &sourceType)
+		Scan(&out.SessionID, &out.RepositoryID, &out.RepositoryFullName, &status, &out.TreeSHA, &out.IndexedAt, &sourceType, &out.IndexedFilesJSON)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return out, ErrNotFound
@@ -114,6 +115,40 @@ func (s *ChatStore) FindSessionWithRepo(ctx context.Context, sessionID, userID u
 	out.IndexStatus = model.IndexStatus(status)
 	out.SourceType = model.SourceType(sourceType).Effective()
 	return out, nil
+}
+
+// ListRecentMessages returns up to limit most recent chat messages in chronological order.
+func (s *ChatStore) ListRecentMessages(ctx context.Context, sessionID uuid.UUID, limit int) ([]model.ChatMessageResponse, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, role, content, citations, created_at FROM (
+			SELECT id, role, content, citations, created_at
+			FROM chat_messages
+			WHERE session_id = $1
+			ORDER BY created_at DESC
+			LIMIT $2
+		) recent
+		ORDER BY created_at ASC`, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.ChatMessageResponse, 0, limit)
+	for rows.Next() {
+		var m model.ChatMessageResponse
+		var role string
+		var citationsRaw *string
+		if err := rows.Scan(&m.ID, &role, &m.Content, &citationsRaw, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		m.Role = model.MessageRole(role)
+		m.Citations = parseCitationsJSON(citationsRaw)
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *ChatStore) ListMessages(ctx context.Context, sessionID uuid.UUID) ([]model.ChatMessageResponse, error) {

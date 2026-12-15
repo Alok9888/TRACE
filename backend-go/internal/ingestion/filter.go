@@ -8,7 +8,7 @@ import (
 var skipDirParts = map[string]struct{}{
 	"node_modules": {}, ".git": {}, "dist": {}, "build": {}, "target": {},
 	".next": {}, "vendor": {}, "__pycache__": {}, ".idea": {}, ".vscode": {},
-	"coverage": {}, "out": {},
+	"coverage": {}, "out": {}, "cache": {}, ".cache": {}, "graphify-out": {},
 }
 
 var allowedExtensions = map[string]struct{}{

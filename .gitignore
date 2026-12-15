@@ -7,3 +7,7 @@ target/
 *.log
 infra/aws/.aws-state.json
 infra/gcp/.gcp-state.json
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/

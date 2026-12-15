@@ -1,0 +1,31 @@
+[project]
+name = "trace-backend"
+version = "1.0.0"
+description = "TRACE multi-source semantic search & MCP server powered by FastAPI, LangGraph, LangChain, and pgvector."
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115.6,<1.0.0",
+    "uvicorn[standard]>=0.34.0,<1.0.0",
+    "python-multipart>=0.0.20,<1.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "asyncpg>=0.30.0,<1.0.0",
+    "httpx[http2]>=0.28.1,<1.0.0",
+    "langgraph>=0.2.60,<1.0.0",
+    "langchain-core>=0.3.28,<1.0.0",
+    "langchain-groq>=0.2.2,<1.0.0",
+    "langchain-google-genai>=2.0.8,<3.0.0",
+    "langchain-text-splitters>=0.3.4,<1.0.0",
+    "pypdf>=5.1.0,<6.0.0",
+    "beautifulsoup4>=4.12.3,<5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.4,<9.0.0",
+    "pytest-asyncio>=0.25.0,<1.0.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

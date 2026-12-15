@@ -58,3 +58,64 @@ func TestAssembleContextBudgetAndDedup(t *testing.T) {
 		t.Fatalf("expected deduplicated 1 citation, got %d", len(cits))
 	}
 }
+
+func TestRepoFileMapAndHybridPathMatching(t *testing.T) {
+	raw := `{
+		"README.md":"1",
+		"SYSTEM_DESIGN.md":"2",
+		"backend-go/cmd/server/main.go":"3",
+		"backend-go/internal/api/router.go":"4",
+		"backend-go/internal/ai/stream.go":"5",
+		"backend/src/main/java/App.java":"6",
+		"client/app/page.tsx":"7",
+		"graphify-out/cache/ast/abc.json":"8"
+	}`
+	files := ParseIndexedFiles(&raw)
+	for _, f := range files {
+		if strings.Contains(f, "graphify-out") {
+			t.Fatalf("expected graphify-out noise to be excluded, found %q", f)
+		}
+	}
+
+	repoMap := BuildRepoFileMap(files, 1500)
+	for _, want := range []string{"backend-go/", "backend/", "client/", "main.go"} {
+		if !strings.Contains(repoMap, want) {
+			t.Fatalf("expected repo map to include %q, got:\n%s", want, repoMap)
+		}
+	}
+
+	matched := MatchFilesByQuery(files, "the go backend", 3)
+	if len(matched) == 0 || !strings.HasPrefix(matched[0], "backend-go/") {
+		t.Fatalf("expected 'the go backend' to match backend-go/* first, got %v", matched)
+	}
+}
+
+func TestMergeAndDiversifyPreventsReadmeDomination(t *testing.T) {
+	l1, l2, l3, l4 := 1, 50, 100, 1
+	vectorHits := []model.SearchHit{
+		{Content: "readme 1", Citation: model.Citation{FilePath: "README.md", StartLine: &l1}},
+		{Content: "readme 2", Citation: model.Citation{FilePath: "README.md", StartLine: &l2}},
+		{Content: "readme 3", Citation: model.Citation{FilePath: "README.md", StartLine: &l3}},
+		{Content: "noise", Citation: model.Citation{FilePath: "graphify-out/cache/ast/x.json", StartLine: &l1}},
+		{Content: "go main", Citation: model.Citation{FilePath: "backend-go/cmd/server/main.go", StartLine: &l4}},
+	}
+	pathHits := []model.SearchHit{
+		{Content: "go router", Citation: model.Citation{FilePath: "backend-go/internal/api/router.go", StartLine: &l1}},
+	}
+	merged := MergeAndDiversifyHits(pathHits, vectorHits, 4, 2)
+	if len(merged) != 4 {
+		t.Fatalf("expected 4 diversified hits, got %d", len(merged))
+	}
+	readmeCount := 0
+	for _, h := range merged {
+		if h.Citation.FilePath == "README.md" {
+			readmeCount++
+		}
+		if strings.Contains(h.Citation.FilePath, "graphify-out") {
+			t.Fatalf("expected noise path filtered out, got %q", h.Citation.FilePath)
+		}
+	}
+	if readmeCount > 2 {
+		t.Fatalf("expected at most 2 README chunks, got %d", readmeCount)
+	}
+}

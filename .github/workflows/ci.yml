@@ -1,4 +1,4 @@
-name: Go Backend CI
+name: FastAPI Backend CI
 
 on:
   push:
@@ -15,31 +15,29 @@ concurrency:
 
 jobs:
   test-and-build:
-    name: Vet, Test (Race), and Docker Build
+    name: Pytest and Docker Build (FastAPI + LangGraph)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: backend-go
+        working-directory: backend-py
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
         with:
-          go-version-file: backend-go/go.mod
-          cache: true
-          cache-dependency-path: backend-go/go.sum
+          enable-cache: true
 
-      - name: Download modules
-        run: go mod download
+      - name: Set up Python 3.12
+        run: uv python install 3.12
 
-      - name: Run go vet
-        run: go vet ./...
+      - name: Install dependencies
+        run: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
 
-      - name: Run unit tests with race detector
-        run: go test -v -race ./...
+      - name: Run pytest suite
+        run: .venv/bin/pytest -v
 
       - name: Verify production Docker build
         run: docker build -t trace-backend:ci .

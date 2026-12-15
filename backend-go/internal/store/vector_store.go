@@ -172,6 +172,55 @@ func (v *VectorStore) Search(
 	return hits, rows.Err()
 }
 
+// SearchByFilePaths fetches the opening chunk(s) of specific indexed files for hybrid path-aware retrieval.
+// Uses the (repoId, filePath) B-tree expression index directly (no table scan).
+func (v *VectorStore) SearchByFilePaths(
+	ctx context.Context,
+	userID, repoID uuid.UUID,
+	filePaths []string,
+	limit int,
+) ([]model.SearchHit, error) {
+	if len(filePaths) == 0 || limit < 1 {
+		return nil, nil
+	}
+	sql := fmt.Sprintf(`
+		SELECT DISTINCT ON (metadata->>'filePath') content, metadata::text AS metadata_json
+		FROM %s
+		WHERE (metadata->>'repoId') = $1
+		  AND (metadata->>'userId') = $2
+		  AND (metadata->>'filePath') = ANY($3)
+		ORDER BY (metadata->>'filePath'), COALESCE(NULLIF(metadata->>'chunkIndex', '')::int, 0) ASC
+		LIMIT $4`, v.table)
+
+	rows, err := v.pool.Query(ctx, sql, repoID.String(), userID.String(), filePaths, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byPath := make(map[string]model.SearchHit, limit)
+	for rows.Next() {
+		var content, metaJSON string
+		if err := rows.Scan(&content, &metaJSON); err != nil {
+			return nil, err
+		}
+		hit := buildSearchHit(content, metaJSON, 0.85)
+		byPath[hit.Citation.FilePath] = hit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Preserve caller's relevance ranking order
+	ordered := make([]model.SearchHit, 0, len(byPath))
+	for _, fp := range filePaths {
+		if hit, ok := byPath[fp]; ok {
+			ordered = append(ordered, hit)
+		}
+	}
+	return ordered, nil
+}
+
 // FetchSourceChunks reads ordered chunks from one owned source for MCP get_source_excerpts.
 func (v *VectorStore) FetchSourceChunks(
 	ctx context.Context,

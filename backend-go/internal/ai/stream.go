@@ -41,6 +41,13 @@ type StreamContext struct {
 	RepositoryName    string
 	RepositoryVersion string
 	SourceType        model.SourceType
+	IndexedFiles      []string
+	RepoFileMap       string
+}
+
+type chatTurn struct {
+	Role    string
+	Content string
 }
 
 type cachedAnswer struct {
@@ -199,12 +206,37 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 		}
 	}()
 
-	// Step 1: Resolve session + repo context (overlap with query pre-embedding on cache miss)
+	// Step 1: Resolve session + repo context AND recent conversation history in parallel
 	type embedResult struct {
 		vec []float32
 		err error
 	}
 	var preEmbedCh chan embedResult
+
+	historyCh := make(chan []chatTurn, 1)
+	go func() {
+		hCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		msgs, err := s.chats.ListRecentMessages(hCtx, sessionID, 4)
+		if err != nil || len(msgs) == 0 {
+			historyCh <- nil
+			return
+		}
+		turns := make([]chatTurn, 0, len(msgs))
+		for _, m := range msgs {
+			role := "user"
+			maxLen := 400
+			if m.Role == model.RoleAssistant {
+				role = "assistant"
+				maxLen = 600
+			}
+			c := strings.TrimSpace(m.Content)
+			if c != "" {
+				turns = append(turns, chatTurn{Role: role, Content: truncateUTF8String(c, maxLen)})
+			}
+		}
+		historyCh <- turns
+	}()
 
 	streamCtx, cached := s.contextCache.Get(userID.String() + ":" + sessionID.String())
 	if !cached {
@@ -233,6 +265,7 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 		} else if summary.IndexedAt != nil {
 			repoVer = summary.IndexedAt.Format(time.RFC3339Nano)
 		}
+		indexedFiles := ParseIndexedFiles(summary.IndexedFilesJSON)
 		streamCtx = StreamContext{
 			UserID:            userID,
 			SessionID:         summary.SessionID,
@@ -240,8 +273,27 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 			RepositoryName:    summary.RepositoryFullName,
 			RepositoryVersion: repoVer,
 			SourceType:        summary.SourceType,
+			IndexedFiles:      indexedFiles,
+			RepoFileMap:       BuildRepoFileMap(indexedFiles, 2200),
 		}
 		s.PutSessionContext(userID, sessionID, streamCtx)
+	}
+
+	history := <-historyCh
+	prevUserMsg := ""
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" {
+			prevUserMsg = history[i].Content
+			break
+		}
+	}
+
+	// Short follow-ups (e.g. "the go backend", "what about auth?") inherit the prior question's topic
+	retrievalQuery := question
+	followUpHash := ""
+	if prevUserMsg != "" && len(strings.Fields(question)) <= 5 && tier != TierTrivial {
+		retrievalQuery = prevUserMsg + " — " + question
+		followUpHash = fmt.Sprintf("|prev=%x", hashString32(prevUserMsg))
 	}
 
 	userMsgID := uuid.New()
@@ -255,7 +307,7 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 	}
 
 	// Step 2: Check Q&A LRU cache
-	qaKey := fmt.Sprintf("%s:%s:%s:%s", streamCtx.RepositoryID, streamCtx.RepositoryVersion, genCfg.CacheKeySegment(), strings.ToLower(strings.Join(strings.Fields(question), " ")))
+	qaKey := fmt.Sprintf("%s:%s:%s%s:%s", streamCtx.RepositoryID, streamCtx.RepositoryVersion, genCfg.CacheKeySegment(), followUpHash, strings.ToLower(strings.Join(strings.Fields(question), " ")))
 	if hit, ok := s.qaCache.Get(qaKey); ok {
 		stopHeartbeat()
 		asstID := uuid.New()
@@ -282,28 +334,73 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 
 	_ = sendEvent("user_message", userResp)
 
-	// Step 3: Retrieval (skipped for TRIVIAL tier)
+	// Step 3: Hybrid Retrieval (vector similarity + path-aware lookup + per-file diversity)
 	var contextText string
 	citations := []model.Citation{}
 	if tier != TierTrivial {
 		topK := genCfg.TopK
-		if !genCfg.CustomTopK && tier == TierSimple {
-			topK = min(3, genCfg.TopK)
+		if !genCfg.CustomTopK {
+			switch tier {
+			case TierSimple:
+				topK = max(5, genCfg.TopK)
+			case TierStandard:
+				topK = max(8, genCfg.TopK)
+			case TierDeep:
+				topK = max(10, genCfg.TopK)
+			}
 		}
 		tierChars := MaxContextChars
 		switch tier {
 		case TierSimple:
-			tierChars = 2200
+			tierChars = 7500
 		case TierStandard:
-			tierChars = 3200
+			tierChars = 12000
+		case TierDeep:
+			tierChars = 16000
 		}
 		maxChars := tierChars
 		if genCfg.CustomTopK {
-			maxChars = min(10_000, max(tierChars, topK*950))
+			maxChars = min(20_000, max(tierChars, topK*1900))
+		}
+
+		// Run path-aware file matching in parallel with query embedding & vector search
+		repoID := streamCtx.RepositoryID
+		var pathHitsCh chan []model.SearchHit
+		if streamCtx.SourceType.Effective() == model.SourceGitHub && len(streamCtx.IndexedFiles) > 0 {
+			matchedPaths := MatchFilesByQuery(streamCtx.IndexedFiles, retrievalQuery, 4)
+			if tier == TierDeep && len(matchedPaths) < 3 {
+				seenP := make(map[string]struct{}, len(matchedPaths))
+				for _, p := range matchedPaths {
+					seenP[p] = struct{}{}
+				}
+				for _, ep := range KeyEntrypointFiles(streamCtx.IndexedFiles, 4) {
+					if _, dup := seenP[ep]; !dup {
+						matchedPaths = append(matchedPaths, ep)
+						seenP[ep] = struct{}{}
+					}
+					if len(matchedPaths) >= 4 {
+						break
+					}
+				}
+			}
+			if len(matchedPaths) > 0 {
+				pathHitsCh = make(chan []model.SearchHit, 1)
+				go func(paths []string) {
+					pCtx, cancel := context.WithTimeout(ctx, embedTimeout)
+					defer cancel()
+					pHits, pErr := s.vectors.SearchByFilePaths(pCtx, streamCtx.UserID, repoID, paths, len(paths))
+					if pErr != nil {
+						slog.Warn("path-aware vector lookup failed", "repoId", repoID, "err", pErr)
+						pathHitsCh <- nil
+						return
+					}
+					pathHitsCh <- pHits
+				}(matchedPaths)
+			}
 		}
 
 		var qVec []float32
-		if preEmbedCh != nil {
+		if preEmbedCh != nil && retrievalQuery == question {
 			res := <-preEmbedCh
 			if res.err == nil {
 				qVec = res.vec
@@ -311,7 +408,7 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 		}
 		if len(qVec) == 0 {
 			eCtx, cancel := context.WithTimeout(ctx, embedTimeout)
-			v, err := s.embedder.EmbedQuery(eCtx, question)
+			v, err := s.embedder.EmbedQuery(eCtx, retrievalQuery)
 			cancel()
 			if err != nil {
 				sendErrorAndDone(map[string]any{"type": "error", "message": "Embedding query failed: " + err.Error()})
@@ -321,14 +418,21 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 		}
 
 		sCtx, cancel := context.WithTimeout(ctx, embedTimeout)
-		repoID := streamCtx.RepositoryID
-		hits, err := s.vectors.Search(sCtx, streamCtx.UserID, &repoID, qVec, topK, genCfg.SimilarityThreshold)
+		candidateLimit := max(topK*3, 18)
+		vectorHits, err := s.vectors.Search(sCtx, streamCtx.UserID, &repoID, qVec, candidateLimit, genCfg.SimilarityThreshold)
 		cancel()
 		if err != nil {
 			slog.Warn("vector search failed", "repoId", repoID, "err", err)
-			hits = nil
+			vectorHits = nil
 		}
-		contextText, citations = AssembleContext(hits, maxChars)
+
+		var pathHits []model.SearchHit
+		if pathHitsCh != nil {
+			pathHits = <-pathHitsCh
+		}
+
+		mergedHits := MergeAndDiversifyHits(pathHits, vectorHits, topK, 2)
+		contextText, citations = AssembleContext(mergedHits, maxChars)
 	}
 
 	// Step 4: Prompt assembly & token budget
@@ -336,14 +440,14 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 	var userPrompt string
 	if tier == TierTrivial {
 		userPrompt = question
-	} else if len(citations) == 0 {
+	} else if len(citations) == 0 && streamCtx.RepoFileMap == "" {
 		userPrompt = EmptyMatchPrompt(question, streamCtx.SourceType)
 	} else {
-		userPrompt = BuildUserPrompt(contextText, question, streamCtx.SourceType)
+		userPrompt = BuildUserPromptWithRepoMap(streamCtx.RepoFileMap, contextText, question, streamCtx.SourceType)
 	}
 
 	targetMaxTokens := s.resolveTargetMaxTokens(tier, genCfg)
-	noRelevantContext := tier != TierTrivial && len(citations) == 0
+	noRelevantContext := tier != TierTrivial && len(citations) == 0 && streamCtx.RepoFileMap == ""
 
 	// Step 5: Model selection & streaming with failover
 	models := s.selectModelsForTier(tier)
@@ -378,7 +482,7 @@ func (s *ChatStreamer) StreamReply(w http.ResponseWriter, r *http.Request, userI
 			continue
 		}
 		triedModels = append(triedModels, modelName)
-		err := s.streamGroq(ctx, modelName, systemPrompt, userPrompt, genCfg.Temperature, targetMaxTokens, emitToken)
+		err := s.streamGroq(ctx, modelName, systemPrompt, history, userPrompt, genCfg.Temperature, targetMaxTokens, emitToken)
 		if err == nil {
 			s.clearCooldown(modelName)
 			successfulModel = modelName
@@ -428,7 +532,7 @@ geminiFallback:
 			geminiModel = "gemini-2.5-flash"
 		}
 		triedModels = append(triedModels, geminiModel)
-		err := s.streamGemini(ctx, geminiModel, systemPrompt, userPrompt, genCfg.Temperature, targetMaxTokens, emitToken)
+		err := s.streamGemini(ctx, geminiModel, systemPrompt, history, userPrompt, genCfg.Temperature, targetMaxTokens, emitToken)
 		if err != nil {
 			s.persistUserOnlyAsync(sessionID, userMsgID, userCreatedAt, question)
 			code := "AI_ERROR"
@@ -490,7 +594,9 @@ geminiFallback:
 
 func (s *ChatStreamer) streamGroq(
 	parentCtx context.Context,
-	modelName, systemPrompt, userPrompt string,
+	modelName, systemPrompt string,
+	history []chatTurn,
+	userPrompt string,
 	temperature float64,
 	maxTokens int,
 	emit func(string) error,
@@ -499,15 +605,19 @@ func (s *ChatStreamer) streamGroq(
 		return &providerError{statusCode: 500, message: "GROQ_API_KEY is not configured"}
 	}
 
+	messages := make([]map[string]string, 0, len(history)+2)
+	messages = append(messages, map[string]string{"role": "system", "content": systemPrompt})
+	for _, h := range history {
+		messages = append(messages, map[string]string{"role": h.Role, "content": h.Content})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": userPrompt})
+
 	reqBody := map[string]any{
 		"model":                 modelName,
 		"stream":                true,
 		"temperature":           temperature,
 		"max_completion_tokens": maxTokens,
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": userPrompt},
-		},
+		"messages":              messages,
 	}
 	if strings.Contains(modelName, "gpt-oss") && s.cfg.GroqReasoningEffort != "" {
 		reqBody["reasoning_effort"] = s.cfg.GroqReasoningEffort
@@ -594,7 +704,9 @@ func (s *ChatStreamer) streamGroq(
 
 func (s *ChatStreamer) streamGemini(
 	parentCtx context.Context,
-	modelName, systemPrompt, userPrompt string,
+	modelName, systemPrompt string,
+	history []chatTurn,
+	userPrompt string,
 	temperature float64,
 	maxTokens int,
 	emit func(string) error,
@@ -607,16 +719,27 @@ func (s *ChatStreamer) streamGemini(
 		"https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s",
 		modelName, s.cfg.GeminiAPIKey,
 	)
+	contents := make([]map[string]any, 0, len(history)+1)
+	for _, h := range history {
+		gRole := "user"
+		if h.Role == "assistant" {
+			gRole = "model"
+		}
+		contents = append(contents, map[string]any{
+			"role":  gRole,
+			"parts": []map[string]string{{"text": h.Content}},
+		})
+	}
+	contents = append(contents, map[string]any{
+		"role":  "user",
+		"parts": []map[string]string{{"text": userPrompt}},
+	})
+
 	reqBody := map[string]any{
 		"systemInstruction": map[string]any{
 			"parts": []map[string]string{{"text": systemPrompt}},
 		},
-		"contents": []map[string]any{
-			{
-				"role":  "user",
-				"parts": []map[string]string{{"text": userPrompt}},
-			},
-		},
+		"contents": contents,
 		"generationConfig": map[string]any{
 			"temperature":     temperature,
 			"maxOutputTokens": maxTokens,

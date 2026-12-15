@@ -60,6 +60,7 @@ func (h *ChatHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	} else if repo.IndexedAt != nil {
 		repoVer = repo.IndexedAt.Format(time.RFC3339Nano)
 	}
+	indexedFiles := ai.ParseIndexedFiles(repo.IndexedFilesJSON)
 	h.streamer.PutSessionContext(wsID, session.ID, ai.StreamContext{
 		UserID:            wsID,
 		SessionID:         session.ID,
@@ -67,6 +68,8 @@ func (h *ChatHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		RepositoryName:    repo.FullName,
 		RepositoryVersion: repoVer,
 		SourceType:        repo.SourceType.Effective(),
+		IndexedFiles:      indexedFiles,
+		RepoFileMap:       ai.BuildRepoFileMap(indexedFiles, 2200),
 	})
 
 	writeJSON(w, http.StatusOK, session)

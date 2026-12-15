@@ -30,6 +30,9 @@ func TestCodeFileFilterIncludesGithubWorkflows(t *testing.T) {
 	if !IsEligibleCodeFile("Dockerfile", 400, 102400) {
 		t.Fatal("expected Dockerfile to be eligible")
 	}
+	if IsEligibleCodeFile("graphify-out/cache/ast/abc.json", 400, 102400) {
+		t.Fatal("expected graphify-out cache json to be skipped")
+	}
 }
 
 func TestCodeChunkerTracksLinesAndOverlap(t *testing.T) {

@@ -3,7 +3,7 @@ services:
     name: trace-backend
     runtime: docker
     plan: free
-    rootDir: backend-go
+    rootDir: backend-py
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     autoDeploy: true
